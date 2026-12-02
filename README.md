@@ -33,9 +33,20 @@ Requirements: Python 3.10+ (stdlib only, no dependencies).
 | `status` | Login state + access-token expiry |
 | `logout` | Deletes local tokens |
 | `packages [--all] [--json]` | Open parcels (or all of them) with the latest status |
+| `watch <random_id\|tracking link>` | Track a parcel from now on, no login needed |
+| `unwatch <ship_no\|random_id>` | Stop tracking a watched parcel |
 | `show <ship_no\|random_id> [--json]` | Full status timeline for one parcel |
 | `track <random_id> [--json]` | Public lookup, no login required |
 | `changes [--json]` | Only what moved since the previous check |
+
+SMS-free, for a parcel whose tracking id/link you already have:
+
+```bash
+python3 scripts/chita.py watch 'https://chitadelivery-cx.com/tracking-information?random_id=112233445566778'
+python3 scripts/chita.py changes
+```
+
+Full account mode (finds new orders on its own):
 
 ```bash
 python3 scripts/chita.py login 050-000-0000
@@ -62,7 +73,12 @@ but it is not required to keep tracking: the web app signs its own short-lived
 does the same. Once a parcel's `random_id` is known (from `packages` or the app's
 tracking link), `track` needs no account at all, and `packages`/`changes` fall back
 to it when the session is gone. Only parcels created after the last login stay
-invisible until the next one.
+invisible until the next one, unless you `watch` them.
+
+`watch` keeps a list of ids in the state file and feeds them through public
+tracking forever, so a monitor can run with no credentials at all — only the
+parcel's `random_id` (from the app's package card or the shop's tracking link) is
+needed.
 
 `changes` stores a snapshot in `~/.chita/state.json` (mode `600`) and reports only
 new statuses, newly seen parcels and delivered/canceled transitions. Override the

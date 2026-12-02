@@ -150,7 +150,8 @@ class AuthTest(Base):
     def test_not_logged_in(self):
         code, _, err = self.run_cli("packages")
         self.assertEqual(code, 1)
-        self.assertIn("not logged in", err)
+        self.assertIn("login <phone>", err)
+        self.assertIn("watch <random_id>", err)
 
 
 class PackagesTest(Base):
@@ -272,6 +273,96 @@ class OfflineFallbackTest(Base):
         self.assertIn("session expired", err)
 
 
+class WatchTest(Base):
+    """SMS-free mode: register a random_id once and never need a session."""
+
+    def public_http(self, ship_no="700", statuses=None):
+        def fake_http(method, path, token=None, body=None, timeout=30):
+            if not path.endswith("GetPackageByRandom"):
+                raise chita.ApiError(400, "User Not Invalid")
+            return package(ship_no=ship_no, statuses=statuses)
+        return fake_http
+
+    def test_extract_random_id(self):
+        self.assertEqual(
+            chita.extract_random_id("https://chitadelivery-cx.com/tracking-information?random_id=112233445566778"),
+            "112233445566778",
+        )
+        self.assertEqual(chita.extract_random_id("112233445566778"), "112233445566778")
+        self.assertEqual(chita.extract_random_id("  112233445566778 "), "112233445566778")
+
+    def test_watch_registers_parcel_without_login(self):
+        with mock.patch.object(chita, "_http", self.public_http()):
+            code, out, _ = self.run_cli("watch", "112233445566778")
+        self.assertEqual(code, 0)
+        self.assertIn("Watching 700", out)
+        state = chita.load_state()
+        self.assertEqual(state["watched"], ["112233445566778"])
+        self.assertEqual(state["snapshot"]["700"]["ship_no"], "700")
+
+    def test_watched_parcel_is_reported_without_any_session(self):
+        with mock.patch.object(chita, "_http", self.public_http()):
+            self.run_cli("watch", "112233445566778")
+            code, out, err = self.run_cli("packages")
+        self.assertEqual(code, 0)
+        self.assertIn("700", out)
+        self.assertIn("tracked locally", err)
+
+        moved = self.public_http(statuses=[
+            {"status_code": "27", "status_desc": "out for delivery",
+             "status_date": "02/12/2026", "status_time": "07:49:39"},
+        ])
+        with mock.patch.object(chita, "_http", moved):
+            code, out, _ = self.run_cli("changes")
+        self.assertEqual(code, 0)
+        self.assertIn("out for delivery (02/12/2026 07:49:39)", out)
+
+    def test_watch_rejects_a_bad_id(self):
+        def fake_http(method, path, token=None, body=None, timeout=30):
+            raise chita.ApiError(400, "bad random")
+
+        with mock.patch.object(chita, "_http", fake_http):
+            code, _, err = self.run_cli("watch", "123")
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing to track", err)
+        self.assertNotIn("watched", chita.load_state())
+
+    def test_unwatch_forgets_parcel(self):
+        with mock.patch.object(chita, "_http", self.public_http()):
+            self.run_cli("watch", "112233445566778")
+        code, out, _ = self.run_cli("unwatch", "700")
+        self.assertEqual(code, 0)
+        self.assertIn("Stopped watching 700", out)
+        state = chita.load_state()
+        self.assertEqual(state["watched"], [])
+        self.assertEqual(state["snapshot"], {})
+
+    def test_unwatch_unknown_parcel_errors(self):
+        code, _, err = self.run_cli("unwatch", "999")
+        self.assertEqual(code, 1)
+        self.assertIn("not watched", err)
+
+    def test_account_list_wins_and_watched_extras_are_merged(self):
+        chita.save_state({
+            "token": fake_token(), "refreshToken": "r",
+            "watched": ["999888777666555"],
+            "snapshot": {},
+        })
+        account = [package("104697494")]
+
+        def fake_http(method, path, token=None, body=None, timeout=30):
+            if path.endswith("GetPackages"):
+                return account
+            return package(ship_no="777")
+
+        with mock.patch.object(chita, "_http", fake_http):
+            code, out, _ = self.run_cli("packages", "--all")
+        self.assertEqual(code, 0)
+        self.assertIn("104697494", out)
+        self.assertIn("777", out)
+        self.assertEqual(out.count("104697494"), 1)
+
+
 class ChangesTest(Base):
     def test_first_run_records_baseline_without_noise(self):
         with mock.patch.object(chita, "_http", lambda *a, **k: [package()]):
@@ -284,6 +375,17 @@ class ChangesTest(Base):
         with mock.patch.object(chita, "_http", lambda *a, **k: [package()]):
             code, out, _ = self.run_cli("changes")
         self.assertIn("No changes since the previous check", out)
+
+    def test_check_right_after_watching_says_baseline(self):
+        chita.save_state({
+            "token": fake_token(), "refreshToken": "r",
+            "snapshot": {"104697494": chita.normalize(package())},
+            "last_check": None,
+        })
+        with mock.patch.object(chita, "_http", lambda *a, **k: [package()]):
+            code, out, _ = self.run_cli("changes")
+        self.assertEqual(code, 0)
+        self.assertIn("Baseline recorded - 1 parcel(s) tracked", out)
 
     def test_reports_new_status_delivery_and_new_package(self):
         chita.save_state({

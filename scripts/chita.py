@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -290,39 +291,50 @@ def fetch_public(random_id: str) -> dict:
 
 
 def collect_views(state: dict) -> tuple[list[dict], str | None]:
-    """Packages on the account, or - if the session is dead - the ones we already know.
+    """Every package to show: the account's, plus locally watched ones.
 
     The account session dies after ~24h and the service's refresh endpoint rejects
     tokens even when they are fresh, so a login is really a daily thing. Packages
-    remembered in the snapshot still have their `random_id`, which the public
-    tracking endpoint accepts, so they keep being tracked without a session.
+    remembered in the snapshot or registered with `watch` still have their
+    `random_id`, which the public tracking endpoint accepts, so they keep being
+    tracked without a session.
     Returns the views plus a warning to show the user (None when all was normal).
     """
+    views: list[dict] = []
+    warning = None
     try:
-        return fetch_packages(state), None
+        views = fetch_packages(state)
     except ApiError as exc:
         if exc.status not in (400, 401):
             raise
-        known = [
-            view["random_id"]
-            for view in (state.get("snapshot") or {}).values()
-            if view.get("random_id")
-        ]
-        if not known:
-            raise ApiError(
-                exc.status,
-                f"session expired ({exc.message}) - run `login <phone>` for a new SMS code",
-            ) from None
-        views = []
-        for random_id in known:
-            try:
-                views.append(fetch_public(random_id))
-            except ApiError:
-                continue
+        warning = exc
+
+    # Merge parcels we already know about but the account did not return: ones the
+    # user registered with `watch`, and ones seen during an earlier login.
+    seen = {view["random_id"] for view in views}
+    known = list(state.get("watched") or [])
+    known += [view.get("random_id") for view in (state.get("snapshot") or {}).values()]
+    for random_id in known:
+        if not random_id or random_id in seen:
+            continue
+        seen.add(random_id)
+        try:
+            views.append(fetch_public(random_id))
+        except ApiError:
+            continue
+
+    if warning is not None:
+        hint = ("run `login <phone>` for an SMS code, or `watch <random_id>` to track "
+                "a parcel without one")
+        if not views:
+            if "not logged in" in warning.message:
+                raise ApiError(warning.status, hint) from None
+            raise ApiError(warning.status, f"session expired ({warning.message}) - {hint}") from None
         return views, (
             f"no usable account session; showing the {len(views)} package(s) tracked "
             "locally. Run `login <phone>` to pick up newly created packages."
         )
+    return views, None
 
 
 # --------------------------------------------------------------------------- #
@@ -400,9 +412,11 @@ def diff_snapshots(previous: dict, current: dict) -> dict:
     return {"events": events, "gone": sorted(set(previous) - set(current))}
 
 
-def render_changes(result: dict, checked_at: str) -> str:
+def render_changes(result: dict, checked_at: str, tracked: int = 0) -> str:
     events, gone = result["events"], result["gone"]
     if not events and not gone:
+        if checked_at == "never":
+            return f"Baseline recorded - {tracked} parcel(s) tracked, nothing to diff yet."
         return f"No changes since the previous check ({checked_at})."
     lines = [f"{len(events)} change(s) since the previous check ({checked_at}):"]
     for event in events:
@@ -544,6 +558,62 @@ def cmd_track(args: argparse.Namespace) -> int:
     return 0
 
 
+def extract_random_id(ref: str) -> str:
+    """Pull a random_id out of a tracking URL or a pasted value."""
+    named = re.search(r"random[_a-zA-Z]*=(\d+)", ref)
+    if named:
+        return named.group(1)
+    digits = re.search(r"\d{10,}", ref)
+    return digits.group(0) if digits else ref.strip()
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    random_id = extract_random_id(args.ref)
+    try:
+        view = fetch_public(random_id)
+    except ApiError as exc:
+        view = {}
+        print(f"Tracking id rejected ({exc.message}).", file=sys.stderr)
+    if not view.get("ship_no") and not view.get("statuses"):
+        print(f"Nothing to track for {args.ref!r} - is that a tracking id?", file=sys.stderr)
+        return 1
+
+    state = load_state()
+    watched = state.setdefault("watched", [])
+    if random_id not in watched:
+        watched.append(random_id)
+    state.setdefault("snapshot", {})[view["ship_no"]] = view
+    state.setdefault("last_check", None)
+    save_state(state)
+    print(f"Watching {view['ship_no']} ({view['order'] or 'no reference'}).")
+    if last_status(view):
+        print(f"  now: {last_status(view)['desc']} ({_stamp(last_status(view))})")
+    return 0
+
+
+def cmd_unwatch(args: argparse.Namespace) -> int:
+    ref = args.ref.strip()
+    state = load_state()
+    watched = state.get("watched") or []
+    match = next((rid for rid in watched if rid == ref), None)
+    snapshot = state.get("snapshot") or {}
+    ship_no = next(
+        (no for no, view in snapshot.items()
+         if ref in (no, view.get("random_id"))),
+        None,
+    )
+    if match is None and ship_no is None:
+        print(f"{ref} is not watched.", file=sys.stderr)
+        return 1
+    doomed = {match, ref, (snapshot.get(ship_no) or {}).get("random_id")}
+    state["watched"] = [rid for rid in watched if rid not in doomed]
+    if ship_no:
+        state["snapshot"] = {no: view for no, view in snapshot.items() if no != ship_no}
+    save_state(state)
+    print(f"Stopped watching {ship_no or ref}.")
+    return 0
+
+
 def cmd_changes(args: argparse.Namespace) -> int:
     state = load_state()
     views, warning = collect_views(state)
@@ -567,7 +637,7 @@ def cmd_changes(args: argparse.Namespace) -> int:
             "packages": current,
         }, indent=2, ensure_ascii=False))
     else:
-        print(render_changes(result, checked_at))
+        print(render_changes(result, checked_at, len(current)))
     return 0
 
 
@@ -609,6 +679,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("random_id")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_track)
+
+    p = sub.add_parser("watch", help="track a parcel by random_id or tracking link, no login")
+    p.add_argument("ref")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("unwatch", help="stop tracking a watched parcel")
+    p.add_argument("ref")
+    p.set_defaults(func=cmd_unwatch)
 
     p = sub.add_parser("changes", help="what moved since the last check")
     p.add_argument("--json", action="store_true")

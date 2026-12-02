@@ -23,6 +23,8 @@ python3 scripts/chita.py <command>
 | List every package, including closed ones | `packages --all` |
 | Full status timeline for one parcel | `show <ship_no or random_id>` |
 | Look up a parcel without login | `track <random_id>` |
+| Track a parcel from now on, no login | `watch <random_id or tracking link>` |
+| Stop tracking a parcel | `unwatch <ship_no or random_id>` |
 | What changed since the last check | `changes` |
 | Login state and token expiry | `status` |
 | First-time login | `login <phone>` then `verify <code>` |
@@ -31,6 +33,17 @@ Every command accepts `--json` where it makes sense (`packages`, `show`, `track`
 `changes`), so prefer `--json` when you need to reason over several parcels or
 extract a field; use the text output when you are going to show the answer to the
 user, since the formatting is already compact and aligned.
+
+## Two ways to run
+
+**Without a login (no SMS ever).** Ask the user for a package's tracking id or the
+tracking link the shop sent them, then `watch <id>` it once. From then on `packages`
+and `changes` read that parcel through public tracking and keep working forever —
+the warning on stderr just says new orders will not appear on their own.
+
+**With a login (only for discovering new orders).** One SMS code gives the full
+account list, which is what "did I get anything new?" needs. Session details are
+below; the two modes mix, and a login does not replace watched parcels.
 
 ## Logging in (only when needed)
 
@@ -52,11 +65,10 @@ Never ask the user to paste a token, and never print the contents of
 
 When the session is dead the commands still work: they print a `warning: no usable
 account session; showing the N package(s) tracked locally` on stderr and answer from
-the packages seen before (each one keeps its `random_id`, which public tracking
-accepts). Pass that limitation along honestly — anything ordered *after* the last
-login is invisible until a new login happens. If the user has no session and no
-history at all, the command fails with `session expired ... run login <phone>`; that
-is the moment to ask for a code.
+the packages seen before, plus anything `watch`ed. Pass that limitation along
+honestly — anything ordered *after* the last login (and never watched) is invisible
+until a new login happens. If there is neither a session nor anything watched, the
+command fails and offers both ways out: `login <phone>` or `watch <random_id>`.
 
 ## Reading the output
 
