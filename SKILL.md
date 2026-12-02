@@ -88,20 +88,27 @@ is not in the output. When you need to answer "is it coming today?", go by code 
 (`באספקה`): that status means it left for delivery, and its timestamp is the
 morning it happened.
 
-A parcel headed for a pickup point (`pickup:` line, from `pudo_*`) has two useful
-extras in `show`: `hours today` from the point's opening hours, and
-`returned to sender after` — the date the parcel goes back if nobody collects it.
-Mention both when the user is the one who has to go pick it up.
+A parcel headed for a pickup point (`pickup:` line, from `pudo_*`) carries the
+point's `hours today` and `returned to sender after` — the date the parcel goes
+back if nobody collects it. Text output shows them in `show`, and `--json` carries
+them for `packages` too (`hours`, `pickup_until`). Mention both when the user is
+the one who has to go pick it up.
 
-## Monitoring changes
+## Where is it / is it coming today
 
-`changes` compares the account against the snapshot stored in
+Use `packages` for these — it shows the current state of everything open. The
+question is about *now*, and `packages` answers it in one line per parcel, with the
+latest status and its timestamp.
+
+## Anything new since last time?
+
+Use `changes`. It compares the account against the snapshot stored in
 `~/.chita/state.json` and prints only what moved: newly seen parcels, new status
 events, and delivered/canceled transitions. It rewrites the snapshot on every run,
-so calling it twice with no activity in between prints
-`No changes since the previous check (...)`. That makes it the right command when
-the user asks "anything new with my packages?" — it keeps the answer short instead
-of re-reading the whole history.
+so calling it twice with no activity between prints
+`No changes since the previous check (...)` — which is *not* an answer to "where is
+my package". If the user asks where something is or whether it arrives today, reach
+for `packages` even if you just ran `changes`.
 
 There is no scheduler in this skill: run `changes` when the user (or an automation
 the user set up) asks, not in a loop.

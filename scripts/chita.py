@@ -482,7 +482,9 @@ def _print_token_status(state: dict) -> int:
     print(f"Logged in as {state.get('phone', '?')} - access token {state_text} "
           f"(expires {expiry:%Y-%m-%d %H:%M} UTC).")
     if days <= 3:
-        print("The refresh token keeps the session alive automatically.")
+        print("When this token expires, already-seen packages keep being tracked from "
+              "~/.chita/state.json, but new orders need `login <phone>` again "
+              "(the service's refresh endpoint rejects every refresh token).")
     return 0
 
 
